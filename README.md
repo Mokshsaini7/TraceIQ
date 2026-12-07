@@ -1,30 +1,86 @@
-# TraceIQ — Intelligent Bug Diagnosis Platform
+# TraceIQ
 
-**Milestone 3 Phase 4 continuation:** see [`docs/MILESTONE_3_PHASE_4_STRUCTURED_FINDINGS.md`](docs/MILESTONE_3_PHASE_4_STRUCTURED_FINDINGS.md) and [`reports/MILESTONE_3_PHASE_4_TEST_REPORT.md`](reports/MILESTONE_3_PHASE_4_TEST_REPORT.md).
+**Intelligent bug diagnosis platform: from bug report to evidence-backed investigation guidance.**
 
-**Previous Milestone 2 demo package:** see [`DEMO_GUIDE.md`](DEMO_GUIDE.md), [`TraceIQ-Milestone-2.6-Final-Evaluation-Release-Notes.md`](TraceIQ-Milestone-2.6-Final-Evaluation-Release-Notes.md), and [`reports/MILESTONE_2_AGENT_EVALUATION.md`](reports/MILESTONE_2_AGENT_EVALUATION.md).
+TraceIQ accepts bug reports, stack traces, logs, and diagnostic attachments, runs them through a five-agent analysis pipeline, and searches a knowledge base of historical defects to surface likely causes, duplicates, and remediation steps.
 
-TraceIQ is a project that accepts bug reports, stack traces, logs, and diagnostic attachments. Its Python backend runs a five-agent analysis pipeline and searches the historical defect records that have been imported into its knowledge base.
+> **Status: development build.** Diagnosis results are hypotheses and investigation guidance, not guaranteed root causes or automatically tested fixes. The bundled seed corpus contains 10 curated sample defects. It validates the ingestion path, not large-scale retrieval accuracy.
 
-The project is a development build. Diagnosis results are hypotheses and investigation guidance, not guaranteed root causes or automatically tested code fixes. The bundled historical seed corpus contains 10 curated sample defects; it validates the ingestion path, not large-scale retrieval accuracy.
+---
 
-## What is implemented
+## Table of Contents
 
-- React 18, TypeScript, and Vite frontend.
-- FastAPI, SQLAlchemy, and Pydantic backend.
-- SQLite for local development; PostgreSQL with pgvector is supported.
-- Five sequential Python diagnosis agents: Triage, Log Analysis, Root Cause, Duplicate Detection, and Remediation.
-- Automatic intake orchestration: each new bug submission invokes Triage and Log Analysis independently and persists a versioned combined context for the diagnosis pipeline and Milestone 3 consumers.
-- Reproducible Milestone 2 evaluation harness using the 10 checked-in Mozilla, Apache, and Eclipse seed defects plus eight labelled stack-trace/log-format fixtures.
-- BM25 keyword retrieval (using `rank-bm25` when installed, with a local BM25-compatible fallback) and optional SentenceTransformer vector retrieval.
-- Optional Anthropic refinement when `ANTHROPIC_API_KEY` is configured.
-- File uploads are analyzed as text. Uploaded code is not executed.
+- [Key Features](#key-features)
+- [Architecture](#architecture)
+- [Tech Stack](#tech-stack)
+- [Getting Started](#getting-started)
+- [Usage Flow](#usage-flow)
+- [API Reference](#api-reference)
+- [Testing and Evaluation](#testing-and-evaluation)
+- [Project Milestones](#project-milestones)
+- [Documentation](#documentation)
+- [Known Limitations](#known-limitations)
+- [License](#license)
 
-**Technology accuracy note:** The current source uses a sequential Python orchestrator, not LangGraph. It uses PostgreSQL/pgvector, not Qdrant. The repository includes sample defect datasets; the actual number of records available to search is shown by the knowledge-base statistics endpoint.
+---
 
-## Run locally on Windows
+## Key Features
 
-### 1. Start the backend
+- **Five-agent diagnosis pipeline:** Triage, Log Analysis, Root Cause, Duplicate Detection, and Remediation run in sequence, each building on the previous agents' output.
+- **Automatic intake analysis:** every new submission immediately runs Triage and Log Analysis independently and stores a versioned combined context for downstream agents.
+- **Multi-language stack trace forensics:** normalizes exception types, messages, failure locations, and ordered code paths from Python, JVM, JavaScript, .NET, Go, Rust, C/C++, Ruby, and PHP traces, plus common JSON structured logs.
+- **Hybrid historical search:** BM25 keyword retrieval (via `rank-bm25`, with a built-in fallback) plus optional SentenceTransformer vector retrieval.
+- **Structured findings:** ranked root-cause hypotheses, duplicate classification, evidence-grounded remediation, and a unified findings projection with statuses, evidence, and limitations.
+- **Partial-report preservation:** if a later pipeline stage fails, earlier results are kept and shown rather than discarded.
+- **Optional LLM refinement:** Anthropic-powered refinement when `ANTHROPIC_API_KEY` is configured.
+- **Safe attachment handling:** uploaded files are analyzed as text only. Uploaded code is never executed.
+- **Honest error handling:** API failures surface as errors. The UI never substitutes mock reports.
+
+## Architecture
+
+```
+ Bug report + logs + attachments
+              │
+              ▼
+   ┌─────────────────────────┐
+   │   Intake Orchestrator   │   runs on every new submission
+   │  Triage  +  Log Analysis│──► versioned analysis_context
+   └─────────────────────────┘
+              │  POST /diagnosis/trigger
+              ▼
+   ┌─────────────────────────┐
+   │  Diagnosis Pipeline     │
+   │  Root Cause             │
+   │  Duplicate Detection    │◄── BM25 + vector search over
+   │  Remediation            │    historical defect knowledge base
+   └─────────────────────────┘
+              │
+              ▼
+   Structured findings report (JSON + Markdown export)
+```
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | React 18, TypeScript, Vite |
+| Backend | Python 3.11, FastAPI, SQLAlchemy, Pydantic |
+| Database | SQLite (local development); PostgreSQL with pgvector supported |
+| Retrieval | BM25 (`rank-bm25`), optional SentenceTransformers embeddings |
+| LLM (optional) | Anthropic API |
+| Testing | pytest, custom agent evaluation harness |
+
+> The orchestrator is a sequential Python pipeline (not LangGraph), and vector storage uses PostgreSQL/pgvector (not Qdrant).
+
+## Getting Started
+
+### Prerequisites
+
+- Python 3.11
+- Node.js and npm
+- (Optional) PostgreSQL with pgvector, an `ANTHROPIC_API_KEY`
+
+### 1. Start the backend (Windows PowerShell)
 
 ```powershell
 cd backend
@@ -35,11 +91,11 @@ pip install -e ".[dev,ml]"
 uvicorn bugdiag.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-The optional `ml` dependencies install SentenceTransformers and PyTorch. The first real model load may download model files. If the model is unavailable, health reports degraded embedding mode and hybrid retrieval uses BM25 rather than pretending hash vectors are semantic embeddings.
+The optional `ml` extras install SentenceTransformers and PyTorch. The first model load may download model files. If the model is unavailable, the health endpoint reports degraded embedding mode and hybrid retrieval falls back to BM25.
 
 ### 2. Start the frontend
 
-In a second PowerShell window:
+In a second terminal:
 
 ```powershell
 cd frontend
@@ -47,23 +103,68 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:5173`. API documentation is at `http://127.0.0.1:8000/docs`.
+- App: <http://localhost:5173>
+- API docs (Swagger): <http://127.0.0.1:8000/docs>
 
-Set `frontend/.env` or your deployment environment variable `VITE_API_BASE_URL` if the backend is not at `http://localhost:8000/api/v1`. Add the frontend origin to backend `CORS_ORIGINS`.
+### Configuration
 
-## Run tests and Milestone 2 evaluation
+| Variable | Where | Purpose |
+|---|---|---|
+| `VITE_API_BASE_URL` | `frontend/.env` | Backend URL, if not `http://localhost:8000/api/v1` |
+| `CORS_ORIGINS` | backend environment | Must include the frontend origin |
+| `ANTHROPIC_API_KEY` | backend environment | Enables optional LLM refinement |
+
+## Usage Flow
+
+1. **Submit a bug.** The intake orchestrator automatically runs Triage and Log Analysis on the description, stack trace, and error logs.
+2. **Review intake results.** Both agent outputs, per-agent status, evidence gaps, and errors are saved in the versioned `analysis_context`. A missing log does not block submission, and one agent failing does not suppress the other's result.
+3. **Attach diagnostics** (optional). Files are safely extracted as text during full diagnosis.
+4. **Run full diagnosis.** The pipeline reuses valid intake results and passes them to Root Cause, Duplicate Detection, and Remediation.
+5. **Read the report.** The frontend shows the diagnosis report, and the backend retains execution telemetry.
+
+## API Reference
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/health` | Database and embedding health |
+| `POST` / `GET` | `/api/v1/submissions` | Create or list submissions (POST runs intake Triage and Log Analysis) |
+| `GET` | `/api/v1/submissions/{submission_id}/context` | Versioned combined Triage + Log Analysis context |
+| `POST` | `/api/v1/submissions/{id}/attachments` | Upload diagnostic attachments |
+| `POST` | `/api/v1/diagnosis/trigger` | Run or re-run the diagnosis pipeline |
+| `GET` | `/api/v1/diagnosis/{id}` | Saved diagnosis report (backward-compatible) |
+| `GET` | `/api/v1/diagnosis/{id}/findings` | Unified findings projection with statuses, evidence, and limitations |
+| `GET` | `/api/v1/diagnosis/{id}/logs` | Agent execution logs |
+| `POST` | `/api/v1/search/historical` | Search historical defects |
+| `GET` | `/api/v1/knowledge-base/stats` | Knowledge-base record counts |
+
+Full interactive documentation is available at `/docs` when the backend is running.
+
+## Testing and Evaluation
+
+### Backend tests
 
 ```powershell
 cd backend
 .\.venv\Scripts\Activate.ps1
 pytest -q
-cd ..
+```
+
+The Phase 4 continuation currently passes **90 backend tests**.
+
+### Agent benchmark
+
+```powershell
 python backend/scripts/run_agent_benchmark.py
 ```
 
-The benchmark writes machine-readable results to `reports/milestone2_agent_benchmark.json` and a mentor/demo-friendly summary to `reports/MILESTONE_2_AGENT_EVALUATION.md`. It uses manual gold labels documented in `datasets/benchmarks/milestone2_gold_labels.json`; see the report for sample-size and confidence limitations.
+The benchmark covers all 10 seeded Mozilla, Apache, and Eclipse defects, eight labelled stack-trace and log-format fixtures, and description-only, log-only, missing, and messy input shapes. Results are written to:
 
-Build the frontend:
+- `reports/milestone2_agent_benchmark.json` (machine-readable)
+- `reports/MILESTONE_2_AGENT_EVALUATION.md` (summary)
+
+Gold labels live in `datasets/benchmarks/milestone2_gold_labels.json`. The results are a small-sample engineering regression check, **not** a production accuracy claim.
+
+### Frontend build
 
 ```powershell
 cd frontend
@@ -71,90 +172,58 @@ npm ci
 npm run build
 ```
 
-## Submission and diagnosis flow
+> The Phase 4 frontend build and browser verification are still outstanding.
 
-1. Create a bug submission. The intake orchestrator automatically invokes Triage and Log Analysis with the appropriate description, stack trace, and error-log evidence.
-2. Both agent results, per-agent status, evidence gaps, and errors are saved in the versioned `analysis_context` handoff. A missing log does not block submission; one agent failure does not suppress the other result.
-3. Upload any diagnostic attachments. Attachment contents are safely extracted as text during full diagnosis.
-4. Trigger the full diagnosis pipeline. It reuses valid intake results and passes the Triage and Log Analysis outputs to Root Cause, Duplicate Detection, and Remediation agents.
-5. The frontend displays the diagnosis report and the backend retains execution telemetry.
-
-API errors are not replaced with local mock reports. A failed request should be shown as an error instead of appearing successful.
-
-## Main API endpoints
-
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/api/v1/health` | Database and embedding health |
-| POST / GET | `/api/v1/submissions` | Create or list submissions; POST automatically runs intake Triage and Log Analysis |
-| GET | `/api/v1/submissions/{submission_id}/context` | Fetch versioned combined Triage + Log Analysis context for downstream agents |
-| POST | `/api/v1/submissions/{id}/attachments` | Upload diagnostic attachments |
-| POST | `/api/v1/diagnosis/trigger` | Run or re-run the diagnosis pipeline |
-| GET | `/api/v1/diagnosis/{id}` | Get the saved diagnosis report (backward-compatible) |
-| GET | `/api/v1/diagnosis/{id}/findings` | Get the unified Phase 4 findings projection, statuses, evidence, and limitations |
-| GET | `/api/v1/diagnosis/{id}/logs` | Get agent execution logs |
-| POST | `/api/v1/search/historical` | Search historical defects |
-| GET | `/api/v1/knowledge-base/stats` | Knowledge-base record counts |
-
-## Read-only smoke test
-
-With the backend and frontend running, execute:
+### Smoke test and full verification
 
 ```powershell
-py scripts/traceiq_smoke_test.py
+py scripts/traceiq_smoke_test.py      # read-only; checks frontend, backend, health, OpenAPI, KB stats
+.\scripts\verify_milestone1.ps1       # Python compile + full pytest suite + frontend build
 ```
 
-The script checks the frontend, backend, health, OpenAPI, submissions, knowledge-base stats, and architecture endpoints. It does not create or delete data.
+## Project Milestones
 
-## Milestone 1 verification
+| Milestone | Focus |
+|---|---|
+| **M1** | Core platform: submissions, attachments, five-agent pipeline, verification script |
+| **M2.3** | First-level triage with severity and priority rubric |
+| **M2.4** | Stack trace and log forensics across multiple languages |
+| **M2.5** | Multi-agent intake orchestration with versioned `analysis_context` |
+| **M2.6** | Final evaluation harness and regression improvements |
+| **M3** | Advanced diagnosis: ranked hypotheses, duplicate classification, grounded remediation |
+| **M3 Phase 4** | Unified findings endpoint, partial-report preservation, consolidated evidence attribution, expanded Markdown export |
 
-Run the repeatable verification script from the repository root in PowerShell:
+## Documentation
 
-```powershell
-.\scripts\verify_milestone1.ps1
-```
+**Current (Milestone 3)**
 
-It runs Python compilation, the complete backend pytest suite, and the frontend production build. The supplied Phase 3 archive recorded 84 backend tests passing. The Phase 4 continuation currently passes 90 backend tests; the frontend production build still needs to be run on a machine with npm registry access. The M1 document records the original baseline verification. See [`TraceIQ-Test-Report.md`](TraceIQ-Test-Report.md) for final release evidence.
+- [Milestone 3 status](docs/MILESTONE_3_STATUS.md)
+- [Phase 4 structured findings](docs/MILESTONE_3_PHASE_4_STRUCTURED_FINDINGS.md)
+- [Phase 4 test report](reports/MILESTONE_3_PHASE_4_TEST_REPORT.md)
+- [Phase 4 Windows and Git guide](docs/MILESTONE_3_PHASE_4_WINDOWS_AND_GIT_GUIDE.md)
 
-## Milestone 2 evaluation and improvements
+**Milestone 2**
 
-The final Milestone 2 evaluation is documented in [`reports/MILESTONE_2_AGENT_EVALUATION.md`](reports/MILESTONE_2_AGENT_EVALUATION.md). Run it with `python backend/scripts/run_agent_benchmark.py`. The benchmark covers all 10 seeded historical defects, eight synthetic log-format fixtures, and description-only/log-only/missing/messy input shapes. The checked-in report is a small-sample engineering regression result, not a production accuracy claim.
+- [Demo guide](DEMO_GUIDE.md)
+- [Final evaluation release notes (2.6)](TraceIQ-Milestone-2.6-Final-Evaluation-Release-Notes.md)
+- [Agent evaluation report](reports/MILESTONE_2_AGENT_EVALUATION.md)
+- [Triage upgrade guide (2.3)](docs/MILESTONE_2_3_TRIAGE_UPGRADE.md)
+- [Stack trace forensics agent (2.4)](docs/MILESTONE_2_4_STACK_TRACE_FORENSICS_AGENT.md)
+- [Multi-agent orchestration (2.5)](TraceIQ-Milestone-2.5-Multi-Agent-Orchestration.md)
 
-## Reliability report
+**Quality and reliability**
 
-Read [`docs/TRACEIQ_BACKEND_RELIABILITY_REPORT.md`](docs/TRACEIQ_BACKEND_RELIABILITY_REPORT.md) for the changes made, tests that passed, checks that could not be run in this environment, and the remaining work before production deployment.
+- [Backend reliability report](docs/TRACEIQ_BACKEND_RELIABILITY_REPORT.md)
+- [Test report](TraceIQ-Test-Report.md)
+
+## Known Limitations
+
+- **Synchronous execution.** The orchestrator runs in the API process. There is no durable background worker or queue.
+- **No authentication.** Login, user accounts, JWT issuance, and API authorization are not implemented. Do not expose this build publicly as a multi-user service.
+- **Embedding fallback.** If the SentenceTransformers model cannot load, a deterministic hash-vector fallback is used. It is not semantic inference, though BM25 lexical retrieval still works.
+- **Small knowledge base.** The seed corpus is 10 curated defects. Check `/api/v1/knowledge-base/stats` for the actual record count.
+- **Hypotheses, not verdicts.** Outputs guide investigation and are not verified fixes.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
-
-
-## Current implementation boundaries
-
-- Triage and Log Analysis run automatically during submission intake. The complete five-agent diagnosis pipeline is explicitly started with `POST /api/v1/diagnosis/trigger` after submission and any attachment uploads.
-- The current orchestrator executes synchronously in the API process; it is not a durable background worker/queue.
-- The supplied snapshot does not implement login, user accounts, JWT issuance, or API authorization. Do not expose it publicly as a multi-user authenticated service until those controls are implemented.
-- If the optional SentenceTransformers model cannot load, the deterministic hash-vector fallback is used. That fallback is not semantic model inference; hybrid retrieval can still use lexical BM25 results.
-
-
-## First-level triage (Milestone 2.3)
-See [the triage rubric and end-to-end upgrade guide](docs/MILESTONE_2_3_TRIAGE_UPGRADE.md) for severity/priority criteria, output schema, UI changes, and verification steps.
-
-## Stack Trace & Log Forensics (Milestone 2.4)
-
-TraceIQ's Log Analysis Agent normalizes exception types, error messages, failure locations, and ordered code paths from Python, JVM, JavaScript, .NET, Go, Rust, C/C++, Ruby, and PHP stack traces, plus common JSON structured logger records. Its structured response includes detected format, frame count, failure point, suspect files, technical evidence, and a bounded evidence-coverage score. See [the forensic agent specification](docs/MILESTONE_2_4_STACK_TRACE_FORENSICS_AGENT.md) for the output contract, parser behavior, and validation instructions.
-
-
-## Milestone 2.5 — Multi-Agent Intake Orchestration
-
-New bug submissions automatically execute the Triage and Log Analysis agents. Their versioned outputs are persisted in `bug_analysis_contexts`, returned in `analysis_context`, and exposed to downstream agents at `GET /api/v1/submissions/{submission_id}/context`. See [Milestone 2.5 documentation](TraceIQ-Milestone-2.5-Multi-Agent-Orchestration.md).
-
-
-## Final Milestone 2.6 evaluation
-
-The final benchmark and regression improvements are described in [Milestone 2.6 release notes](TraceIQ-Milestone-2.6-Final-Evaluation-Release-Notes.md). Run `python backend/scripts/run_agent_benchmark.py` to regenerate the field-level metrics. The [mentor demo guide](DEMO_GUIDE.md) contains a sample submission and suggested walkthrough.
-
-
-## Milestone 3 — Advanced Diagnosis
-
-Milestone 3 extends the five-agent pipeline with ranked root-cause hypotheses, duplicate classification, evidence-grounded remediation, and a unified structured findings response. Phase 4 adds `GET /api/v1/diagnosis/{id}/findings`, partial-report preservation when a later pipeline stage fails, consolidated evidence attribution, and expanded Markdown export. See [`docs/MILESTONE_3_STATUS.md`](docs/MILESTONE_3_STATUS.md) for current completion status and [`docs/MILESTONE_3_PHASE_4_WINDOWS_AND_GIT_GUIDE.md`](docs/MILESTONE_3_PHASE_4_WINDOWS_AND_GIT_GUIDE.md) for Windows setup and safe GitHub update commands; Phase 4 frontend build and browser verification remain outstanding.
+Released under the MIT License. See [LICENSE](LICENSE).
