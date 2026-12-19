@@ -1,0 +1,36 @@
+# Render Blueprint: creates the TraceIQ backend (API) and frontend (static site).
+# Render dashboard -> New -> Blueprint -> pick this repo.
+services:
+  - type: web
+    name: traceiq-backend
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install --upgrade pip && pip install -e .
+    startCommand: uvicorn bugdiag.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: APP_ENV
+        value: development
+      - key: DATABASE_URL
+        value: sqlite:///./bugdiag_local.db
+      - key: SECRET_KEY
+        generateValue: true
+      - key: CORS_ORIGINS          # your frontend URL, e.g. https://traceiq-frontend.onrender.com
+        sync: false
+
+  - type: web
+    name: traceiq-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE_URL     # your backend URL + /api/v1, e.g. https://traceiq-backend.onrender.com/api/v1
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
