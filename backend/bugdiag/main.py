@@ -7,6 +7,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import os
+import threading
+import time
 from pathlib import Path
 
 from bugdiag.core.config import get_settings
@@ -30,10 +32,37 @@ setup_logging()
 logger = get_logger("main")
 settings = get_settings()
 
+def _start_keep_alive_pinger() -> None:
+    """Ping our own public health URL every 5 minutes so Render's free plan never idles out.
+
+    Active only on Render (it sets RENDER_EXTERNAL_URL) or when KEEP_ALIVE_URL is set, so it
+    does nothing on a developer machine. Set KEEP_ALIVE=false to turn it off.
+    """
+    base = os.getenv("KEEP_ALIVE_URL") or os.getenv("RENDER_EXTERNAL_URL")
+    if not base or os.getenv("KEEP_ALIVE", "true").lower() in {"0", "false", "no", "off"}:
+        return
+    target = base.rstrip("/") + f"{settings.API_V1_PREFIX}/health"
+    interval = max(30, int(os.getenv("KEEP_ALIVE_INTERVAL_SECONDS", "300")))
+
+    def _loop() -> None:
+        import httpx
+        while True:
+            time.sleep(interval)
+            try:
+                status = httpx.get(target, timeout=20).status_code
+                logger.info("Keep-alive ping %s -> %s", target, status)
+            except Exception as exc:  # never let the pinger crash the app
+                logger.warning("Keep-alive ping failed: %s", exc)
+
+    threading.Thread(target=_loop, name="keep-alive", daemon=True).start()
+    logger.info("Keep-alive pinger started: %s every %ss", target, interval)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup: Initialize DB tables & seed initial sample knowledge base if empty
     start_embedding_warmup()  # load the ML model in the background; never block requests
+    _start_keep_alive_pinger()
     logger.info("Initializing BugDiag database schema...")
     try:
         init_db()
